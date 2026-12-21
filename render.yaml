@@ -1,0 +1,24 @@
+# One-click deploy: https://render.com/deploy?repo=https://github.com/soumyadeepSaha/hookforge
+services:
+  - type: web
+    name: hookforge
+    runtime: docker
+    plan: free
+    healthCheckPath: /readyz
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: hookforge-db
+          property: connectionString
+      - key: ROLE
+        value: all
+      - key: LOG_LEVEL
+        value: info
+      - key: RETENTION_DAYS
+        value: '7'
+
+databases:
+  - name: hookforge-db
+    plan: free
+    databaseName: hookforge
+    user: hookforge

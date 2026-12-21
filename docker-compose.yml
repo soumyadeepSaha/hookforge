@@ -1,0 +1,55 @@
+# Production-like topology: API nodes and delivery workers scale independently,
+# sharing one Postgres that acts as both the store and the job queue.
+#
+#   docker compose up -d --build
+#   docker compose up -d --scale worker=4      # more delivery throughput
+#
+name: hookforge
+
+x-app: &app
+  build: .
+  image: hookforge:local
+  restart: unless-stopped
+  environment: &env
+    DATABASE_URL: postgres://hookforge:${POSTGRES_PASSWORD:-hookforge}@db:5432/hookforge
+    LOG_LEVEL: ${LOG_LEVEL:-info}
+    PUBLIC_URL: ${PUBLIC_URL:-}
+    RETENTION_DAYS: ${RETENTION_DAYS:-7}
+    BLOCK_PRIVATE_NETWORKS: ${BLOCK_PRIVATE_NETWORKS:-true}
+  depends_on:
+    db:
+      condition: service_healthy
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: hookforge
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-hookforge}
+      POSTGRES_DB: hookforge
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U hookforge']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  web:
+    <<: *app
+    environment:
+      <<: *env
+      ROLE: web
+    ports:
+      - '${HOOKFORGE_PORT:-8080}:8080'
+
+  worker:
+    <<: *app
+    environment:
+      <<: *env
+      ROLE: worker
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-32}
+
+volumes:
+  pgdata:

@@ -1,0 +1,28 @@
+# fly launch --copy-config --no-deploy && fly postgres create && fly postgres attach <db> && fly deploy
+app = "hookforge"
+primary_region = "iad"
+
+[build]
+
+[env]
+  ROLE = "all"
+  PORT = "8080"
+  LOG_LEVEL = "info"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    grace_period = "20s"
+    interval = "15s"
+    method = "GET"
+    path = "/readyz"
+    timeout = "3s"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"
