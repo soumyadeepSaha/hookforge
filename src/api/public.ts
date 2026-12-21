@@ -157,12 +157,14 @@ export async function publicRoutes(app: FastifyInstance, ctx: AppContext): Promi
     const bus = ctx.bus;
     reply.hijack();
     reply.raw.writeHead(200, {
-      'content-type': 'text/event-stream; charset=utf-8',
+      // Exact value matters: some proxies (e.g. cloudflared) only stream this precise content type.
+      'content-type': 'text/event-stream',
       'cache-control': 'no-cache, no-transform',
       connection: 'keep-alive',
       'x-accel-buffering': 'no',
     });
-    reply.raw.write(`retry: 3000\nevent: ready\ndata: {"project_id":"${project.id}"}\n\n`);
+    // A ~2 KB comment up front pushes the first event through proxies that buffer small responses.
+    reply.raw.write(`:${' '.repeat(2048)}\n\nretry: 3000\nevent: ready\ndata: {"project_id":"${project.id}"}\n\n`);
     const onMsg = (msg: RealtimeMessage) => reply.raw.write(`event: ${msg.kind}\ndata: ${JSON.stringify(msg)}\n\n`);
     bus.on(`project:${project.id}`, onMsg);
     const heartbeat = setInterval(() => reply.raw.write(': ping\n\n'), 15_000);

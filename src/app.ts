@@ -110,7 +110,8 @@ export async function buildApp(ctx: AppContext, logger: Logger): Promise<Fastify
 
   await app.register(async (api) => managementRoutes(api, ctx), { prefix: '/api/v1' });
   await app.register(async (pub) => publicRoutes(pub, ctx));
-  await app.register(fastifyStatic, { root: PUBLIC_DIR, prefix: '/', maxAge: config.NODE_ENV === 'production' ? '1h' : 0 });
+  // No-build dashboard: always revalidate (ETag) so a deploy is picked up immediately, even behind CDNs.
+  await app.register(fastifyStatic, { root: PUBLIC_DIR, prefix: '/', maxAge: 0, etag: true });
 
   return app;
 }

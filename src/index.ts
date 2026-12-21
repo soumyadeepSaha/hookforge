@@ -40,8 +40,8 @@ if (app) {
   const { default: Fastify } = await import('fastify');
   const { registry } = await import('./metrics.js');
   const ops = Fastify({ loggerInstance: log });
-  ops.get('/healthz', async () => ({ status: 'ok', role: 'worker' }));
-  ops.get('/metrics', async (_req, reply) => reply.type(registry.contentType).send(await registry.metrics()));
+  ops.get('/healthz', { logLevel: 'warn' }, async () => ({ status: 'ok', role: 'worker' }));
+  ops.get('/metrics', { logLevel: 'warn' }, async (_req, reply) => reply.type(registry.contentType).send(await registry.metrics()));
   await ops.listen({ port: config.PORT, host: config.HOST });
 }
 log.info({ role: config.ROLE, port: config.PORT }, 'hookforge is up');

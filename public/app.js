@@ -126,21 +126,39 @@ function jsonView(value) {
 let es = null;
 let esRetry = null;
 let esConnecting = false;
+let pollTimer = null;
+
+// Some proxies (including Cloudflare quick tunnels and many corporate proxies) buffer
+// Server-Sent Events. If the stream doesn't say hello quickly, fall back to polling.
 async function connectStream() {
-  if (!state.key || es || esConnecting) return;
+  if (!state.key || es || esConnecting || pollTimer) return;
   esConnecting = true;
   try {
     const { ticket } = await api('POST', '/stream/ticket');
     if (es) es.close();
-    es = new EventSource(`/api/v1/stream?ticket=${encodeURIComponent(ticket)}`);
-    es.addEventListener('ready', () => setLive(true));
+    const source = new EventSource(`/api/v1/stream?ticket=${encodeURIComponent(ticket)}`);
+    es = source;
+    let ready = false;
+    const fallback = setTimeout(() => {
+      if (ready || es !== source) return;
+      source.close();
+      es = null;
+      startPolling();
+    }, 6000);
+    source.addEventListener('ready', () => {
+      ready = true;
+      clearTimeout(fallback);
+      setLive(true);
+    });
     for (const kind of ['event.received', 'delivery.created', 'delivery.updated']) {
-      es.addEventListener(kind, (e) => bus.dispatchEvent(new CustomEvent(kind, { detail: JSON.parse(e.data) })));
+      source.addEventListener(kind, (e) => bus.dispatchEvent(new CustomEvent(kind, { detail: JSON.parse(e.data) })));
     }
-    es.onerror = () => {
+    source.onerror = () => {
+      if (es !== source) return;
       // Tickets are short lived, so reconnect with a fresh one instead of letting EventSource retry.
+      clearTimeout(fallback);
       setLive(false);
-      es?.close();
+      source.close();
       es = null;
       clearTimeout(esRetry);
       esRetry = setTimeout(connectStream, 3000);
@@ -152,10 +170,47 @@ async function connectStream() {
     esConnecting = false;
   }
 }
-function setLive(on) {
+
+function startPolling() {
+  if (pollTimer || !state.key) return;
+  const seenEvents = new Set();
+  const seenDeliveries = new Map();
+  let primed = false;
+  const emit = (kind, detail) => bus.dispatchEvent(new CustomEvent(kind, { detail: { kind, ...detail } }));
+  const tick = async () => {
+    if (!state.key) return stopPolling();
+    try {
+      const [ev, dl] = await Promise.all([api('GET', '/events?limit=25'), api('GET', '/deliveries?limit=50')]);
+      for (const e of ev.data.slice().reverse()) {
+        if (seenEvents.has(e.id)) continue;
+        seenEvents.add(e.id);
+        if (primed) emit('event.received', e);
+      }
+      for (const d of dl.data) {
+        const sig = `${d.status}:${d.attempts}`;
+        if (seenDeliveries.get(d.id) === sig) continue;
+        seenDeliveries.set(d.id, sig);
+        if (primed && d.attempts > 0) emit('delivery.updated', { ...d, duration_ms: d.last_duration_ms });
+      }
+      primed = true;
+      setLive(true, 'Live (polling)');
+    } catch {
+      setLive(false);
+    }
+  };
+  tick();
+  pollTimer = setInterval(tick, 2500);
+}
+function stopPolling() {
+  clearInterval(pollTimer);
+  pollTimer = null;
+}
+
+function setLive(on, label = 'Live') {
   state.live = on;
+  state.liveLabel = on ? label : 'Connecting…';
   document.querySelectorAll('.live-dot').forEach((d) => d.classList.toggle('on', on));
-  document.querySelectorAll('.live-label').forEach((d) => (d.textContent = on ? 'Live' : 'Connecting…'));
+  document.querySelectorAll('.live-label').forEach((d) => (d.textContent = state.liveLabel));
 }
 function subscribe(kind, fn) {
   const handler = (e) => fn(e.detail);
@@ -176,6 +231,7 @@ function logout(expired = false) {
   state.key = null;
   es?.close();
   es = null;
+  stopPolling();
   if (expired) toast('Your API key is no longer valid. Please sign in again.', true);
   location.hash = '';
   render();
@@ -281,7 +337,7 @@ async function render() {
         h('nav', { class: 'nav' }, NAV.map(([id, ico, label]) =>
           h('a', { href: `#/${id}`, class: route === id || (!VIEWS[route] && id === 'overview') ? 'active' : '' }, h('span', { class: 'ico' }, ico), label))),
         h('div', { class: 'foot' },
-          h('div', {}, h('span', { class: `live-dot${state.live ? ' on' : ''}` }), h('span', { class: 'live-label' }, state.live ? 'Live' : 'Connecting…')),
+          h('div', {}, h('span', { class: `live-dot${state.live ? ' on' : ''}` }), h('span', { class: 'live-label' }, state.liveLabel ?? 'Connecting…')),
           h('div', { class: 'trunc', style: 'max-width:190px' }, state.project?.name ?? ''),
           h('a', { href: '/docs', target: '_blank' }, 'API docs ↗'),
         ),
@@ -547,7 +603,7 @@ async function viewInspector(main) {
 
   const sampleBtn = state.sources[0] ? h('button', { class: 'btn primary', onclick: guard(() => sendSample(state.sources[0])) }, 'Send sample') : null;
   main.append(
-    pageHead('Live inspector', 'Every request hitting your sources, as it happens.', h('span', {}, h('span', { class: `live-dot${state.live ? ' on' : ''}` }), h('span', { class: 'live-label muted' }, state.live ? 'Live' : 'Connecting…')), filterSel, sampleBtn),
+    pageHead('Live inspector', 'Every request hitting your sources, as it happens.', h('span', {}, h('span', { class: `live-dot${state.live ? ' on' : ''}` }), h('span', { class: 'live-label muted' }, state.liveLabel ?? 'Connecting…')), filterSel, sampleBtn),
     h('div', { class: 'inspector' }, feed, detail),
   );
   subscribe('event.received', (m) => {
